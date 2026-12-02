@@ -367,6 +367,13 @@
     max-width: 360px;
   }
 
+  .cam-video {
+    width: 100%;
+    max-height: 320px;
+    border-radius: 10px;
+    background: #000;
+    object-fit: cover;
+  }
   .hidden { display: none !important; }
 
   /* =====================================================================
@@ -393,7 +400,13 @@
     box-shadow: 0 6px 20px rgba(0,0,0,0.18);
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: flex-start;
+  }
+  .rc-lower-section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    margin-top: 6px;
   }
 
   /* Requirement 5: Logo & student photo brought closer to center text, not tight */
@@ -567,8 +580,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    margin-top: 4px;
-    padding: 0 2px;
+    margin-top: auto;
+    padding: 6px 2px 0 2px;
   }
   .rc-interp-box { width: 52%; }
   .rc-interp-box img { width: 100%; max-height: 150px; object-fit: contain; display: block; }
@@ -782,8 +795,16 @@
             <select id="newStudentClass"></select>
           </div>
           <div class="field">
-            <label>Student Photo (Optional)</label>
-            <input type="file" id="newStudentPhoto" accept="image/*" style="padding:7px; font-size:13px;">
+            <label>Student Photo (Upload or Camera)</label>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="file" id="newStudentPhoto" accept="image/*" style="padding:7px; font-size:13px; flex:1;" onchange="onNewStudentFilePicked()">
+              <button type="button" class="btn btn-outline btn-sm" style="white-space:nowrap; padding:9px 10px;" onclick="openCameraForNewStudent()" title="Take photo with camera">📸 Camera</button>
+            </div>
+            <div id="newStudentCamPreview" class="hidden" style="margin-top:4px; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--ok); font-weight:700;">
+              <img id="newStudentCamImg" style="width:34px; height:34px; border-radius:6px; object-fit:cover; border:1px solid var(--navy);">
+              <span>Camera photo ready</span>
+              <button type="button" class="btn btn-outline btn-sm" style="padding:2px 6px; font-size:11px;" onclick="clearNewStudentCamPhoto()">✕</button>
+            </div>
           </div>
           <div>
             <button class="btn btn-primary" style="width:100%;" onclick="addStudentManual()">+ Add Student</button>
@@ -800,6 +821,7 @@
       </div>
 
       <input type="file" id="replacePhotoInput" accept="image/*" class="hidden" onchange="handleReplacePhoto(event)">
+      <input type="file" id="nativeCameraInput" accept="image/*" capture="environment" class="hidden" onchange="handleNativeCameraCapture(event)">
 
       <div class="table-wrap">
         <table class="app-table">
@@ -838,7 +860,8 @@
             <span id="entryCompletionBadge" class="badge badge-warn">Incomplete</span>
           </div>
           <div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-outline btn-sm" onclick="triggerPhotoReplaceForCurrent()">📷 Upload / Replace Photo</button>
+            <button class="btn btn-outline btn-sm" onclick="triggerPhotoReplaceForCurrent()">📁 Upload Photo</button>
+            <button class="btn btn-primary btn-sm" onclick="openCameraForCurrentStudent()">📸 Take Photo</button>
           </div>
         </div>
       </div>
@@ -977,9 +1000,27 @@
   </div>
 </div>
 
+<!-- ===== CAMERA CAPTURE MODAL ===== -->
+<div id="cameraModal" class="modal-backdrop hidden no-print" onclick="if(event.target===this) closeCameraModal()">
+  <div class="modal-box" style="max-width:460px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
+      <strong style="font-size:16px; color:var(--navy);">📸 Take Student Photo</strong>
+      <button class="btn btn-outline btn-sm" onclick="closeCameraModal()">✕</button>
+    </div>
+    <video id="cameraVideo" class="cam-video" autoplay playsinline muted></video>
+    <div style="display:flex; gap:8px; justify-content:space-between; margin-top:12px; flex-wrap:wrap;">
+      <button class="btn btn-outline btn-sm" onclick="switchCameraFacing()">🔄 Switch Camera</button>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-outline btn-sm" onclick="closeCameraModal()">Cancel</button>
+        <button class="btn btn-success btn-sm" onclick="captureCameraSnapshot()">📸 Capture &amp; Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ===== FOOTER ===== -->
 <footer class="app-footer no-print">
-  This App was developed by Prinesthe EduTech 0246645506/0202164699.
+  This App was developed by Prinesther EduTech 0246645506/0202164699.
 </footer>
 
 <div id="toast" class="no-print"></div>
@@ -1047,6 +1088,10 @@ let printBatchMode = false;
 let deferredPrompt = null;
 let selectedRosterIds = new Set();
 let photoTargetStudentId = null;
+let pendingNewStudentCamPhoto = '';
+let cameraMode = null; // 'new' | 'student'
+let cameraStream = null;
+let cameraFacing = 'environment';
 let syncDebounceTimer = null;
 let isSyncing = false;
 
@@ -1689,7 +1734,7 @@ async function addStudentManual() {
     showToast('Please select a class.', true);
     return;
   }
-  let photoUri = '';
+  let photoUri = pendingNewStudentCamPhoto || '';
   if (photoEl.files && photoEl.files[0]) {
     try {
       photoUri = await compressImageFile(photoEl.files[0]);
@@ -1704,6 +1749,7 @@ async function addStudentManual() {
   }
   nameEl.value = '';
   photoEl.value = '';
+  clearNewStudentCamPhoto();
   saveDB(true, true, true); // Sync immediately to all devices
   renderClassConfig();
   renderRosterTable();
@@ -1735,6 +1781,127 @@ async function handleReplacePhoto(event) {
     showToast(`Photo updated for ${stu.name} & syncing.`);
   } catch (err) {
     showToast('Could not load photo: ' + err.message, true);
+  }
+  event.target.value = '';
+}
+
+
+function onNewStudentFilePicked() {
+  clearNewStudentCamPhoto();
+}
+
+function clearNewStudentCamPhoto() {
+  pendingNewStudentCamPhoto = '';
+  const box = document.getElementById('newStudentCamPreview');
+  if (box) box.classList.add('hidden');
+}
+
+function openCameraForNewStudent() {
+  cameraMode = 'new';
+  photoTargetStudentId = null;
+  startCameraModal();
+}
+
+function openCameraForStudent(studentId) {
+  cameraMode = 'student';
+  photoTargetStudentId = studentId;
+  startCameraModal();
+}
+
+function openCameraForCurrentStudent() {
+  if (!db.selectedStudentId) return;
+  openCameraForStudent(db.selectedStudentId);
+}
+
+async function startCameraModal() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    document.getElementById('nativeCameraInput').click();
+    return;
+  }
+  stopCameraStream();
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: cameraFacing } },
+      audio: false
+    });
+    const video = document.getElementById('cameraVideo');
+    video.srcObject = cameraStream;
+    document.getElementById('cameraModal').classList.remove('hidden');
+  } catch (err) {
+    // Fallback to native device camera file picker
+    document.getElementById('nativeCameraInput').click();
+  }
+}
+
+function stopCameraStream() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(t => t.stop());
+    cameraStream = null;
+  }
+  const video = document.getElementById('cameraVideo');
+  if (video) video.srcObject = null;
+}
+
+function closeCameraModal() {
+  stopCameraStream();
+  document.getElementById('cameraModal').classList.add('hidden');
+}
+
+function switchCameraFacing() {
+  cameraFacing = (cameraFacing === 'environment') ? 'user' : 'environment';
+  startCameraModal();
+}
+
+function applyCapturedPhotoUri(dataUri) {
+  if (cameraMode === 'new') {
+    pendingNewStudentCamPhoto = dataUri;
+    const fileEl = document.getElementById('newStudentPhoto');
+    if (fileEl) fileEl.value = '';
+    const img = document.getElementById('newStudentCamImg');
+    const box = document.getElementById('newStudentCamPreview');
+    if (img) img.src = dataUri;
+    if (box) box.classList.remove('hidden');
+    showToast('Photo captured! Click "+ Add Student" to save.');
+  } else if (cameraMode === 'student' && photoTargetStudentId) {
+    const stu = db.students.find(s => s.id === photoTargetStudentId);
+    if (!stu) return;
+    stu.photo = dataUri;
+    stu.updatedAt = Date.now();
+    saveDB(true, true, true);
+    renderRosterTable();
+    if (!document.getElementById('tabEntry').classList.contains('hidden')) renderEntryView();
+    if (!document.getElementById('tabPreview').classList.contains('hidden')) renderPreviewView();
+    showToast(`Camera photo saved for ${stu.name} & syncing.`);
+  }
+}
+
+function captureCameraSnapshot() {
+  const video = document.getElementById('cameraVideo');
+  if (!video || !video.videoWidth) {
+    showToast('Camera is still loading, please wait a moment.', true);
+    return;
+  }
+  const maxSize = 180;
+  let w = video.videoWidth, h = video.videoHeight;
+  if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
+  else if (h >= w && h > maxSize) { w = Math.round(w * maxSize / h); h = maxSize; }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+  const dataUri = canvas.toDataURL('image/jpeg', 0.78);
+  closeCameraModal();
+  applyCapturedPhotoUri(dataUri);
+}
+
+async function handleNativeCameraCapture(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    const dataUri = await compressImageFile(file);
+    applyCapturedPhotoUri(dataUri);
+  } catch (err) {
+    showToast('Could not capture photo: ' + err.message, true);
   }
   event.target.value = '';
 }
@@ -1873,7 +2040,8 @@ function renderRosterTable() {
         <td>${statusBadge}</td>
         <td style="white-space:nowrap;">
           <button class="btn btn-primary btn-sm" onclick="openStudentReport('${s.id}')">Open</button>
-          <button class="btn btn-outline btn-sm" onclick="triggerPhotoReplace('${s.id}')">📷 Photo</button>
+          <button class="btn btn-outline btn-sm" onclick="triggerPhotoReplace('${s.id}')">📁 Upload</button>
+          <button class="btn btn-outline btn-sm" onclick="openCameraForStudent('${s.id}')">📸 Camera</button>
           <button class="btn btn-outline btn-sm" onclick="editStudent('${s.id}')">Edit</button>
           <button class="btn btn-danger btn-sm" onclick="deleteStudent('${s.id}')">Delete</button>
         </td>
@@ -2408,7 +2576,7 @@ function buildReportCardHTML(stu, cfg, rankings) {
         </table>
       </div>
 
-      <div>
+      <div class="rc-lower-section">
         <!-- Pupil's Behavioral Remarks -->
         <div class="rc-behav-title">PUPIL'S BEHAVIORAL REMARKS</div>
         <table class="rc-behav-table">
