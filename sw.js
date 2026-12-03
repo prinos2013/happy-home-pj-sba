@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prinesther-report-card-v7';
+const CACHE_NAME = 'prinesther-report-card-v8';
 const ASSETS = [
   './',
   './index.html',

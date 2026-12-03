@@ -677,8 +677,9 @@
   <div class="topbar-inner">
     <div class="nav-tabs">
       <button class="nav-btn active" id="tabBtnSetup" onclick="switchTab('setup')">1. Class Setup &amp; Roster</button>
-      <button class="nav-btn" id="tabBtnEntry" onclick="switchTab('entry')">2. Enter Student Reports</button>
-      <button class="nav-btn" id="tabBtnPreview" onclick="switchTab('preview')">3. Preview &amp; Print / PDF</button>
+      <button class="nav-btn" id="tabBtnSubjectExam" onclick="switchTab('subjectExam')">2. Exam Scores by Subject</button>
+      <button class="nav-btn" id="tabBtnEntry" onclick="switchTab('entry')">3. Enter Student Reports</button>
+      <button class="nav-btn" id="tabBtnPreview" onclick="switchTab('preview')">4. Preview &amp; Print / PDF</button>
     </div>
     <div class="status-pills">
       <span id="netPill" class="pill pill-online">● Online</span>
@@ -840,6 +841,50 @@
           </thead>
           <tbody id="rosterTableBody"></tbody>
         </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       TAB 2: ENTER EXAM SCORES BY SUBJECT (Exam Score Only)
+       ========================================================= -->
+  <section id="tabSubjectExam" class="hidden no-print">
+    <div class="card">
+      <div class="card-title">
+        <span>📘 Enter Exam Scores by Subject — <span id="subjExamClassLabel" style="color:#d90429;"></span></span>
+        <span class="badge badge-navy" id="subjExamRollBadge">No. on Roll: 0</span>
+      </div>
+
+      <div class="student-nav-bar" style="margin-bottom:14px;">
+        <div class="student-nav-info" style="flex:1;">
+          <label for="subjectExamSelect" style="font-size:13px; font-weight:800; color:var(--navy); text-transform:uppercase;">Select Subject:</label>
+          <select id="subjectExamSelect" class="student-nav-select" style="min-width:260px;" onchange="onSubjectExamSelectChange(this.value)"></select>
+        </div>
+        <div style="font-size:12px; font-weight:700; color:var(--muted);" id="subjExamHint">
+          Enter Exam Scores only (0–50) • Press Enter to move to next student • Auto-saves &amp; syncs
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="app-table">
+          <thead>
+            <tr>
+              <th style="width:48px;">#</th>
+              <th>PUPIL'S NAME</th>
+              <th style="text-align:center;" id="subjExamColHeader">EXAM SCORE<br>(0–50)</th>
+              <th style="text-align:center;">TOTAL<br>(100%)</th>
+              <th style="text-align:center;">GRADE</th>
+              <th style="text-align:center;">SUBJECT<br>POSITION</th>
+            </tr>
+          </thead>
+          <tbody id="subjectExamTableBody"></tbody>
+        </table>
+      </div>
+
+      <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-outline" onclick="switchTab('setup')">← Back to Roster</button>
+        <button class="btn btn-primary" onclick="switchTab('entry')">Go to Student Reports →</button>
+        <button class="btn btn-gold" onclick="downloadMasterSheetExcel()">📊 Download Master Sheet (Excel)</button>
       </div>
     </div>
   </section>
@@ -1087,6 +1132,7 @@ let db = {
 };
 
 let printBatchMode = false;
+let selectedSubjectId = '';
 let deferredPrompt = null;
 let selectedRosterIds = new Set();
 let photoTargetStudentId = null;
@@ -1248,6 +1294,8 @@ function refreshActiveTabUI() {
   if (!document.getElementById('tabSetup').classList.contains('hidden')) {
     renderClassConfig();
     renderRosterTable();
+  } else if (!document.getElementById('tabSubjectExam').classList.contains('hidden')) {
+    renderSubjectExamView();
   } else if (!document.getElementById('tabEntry').classList.contains('hidden')) {
     renderEntryView();
   } else if (!document.getElementById('tabPreview').classList.contains('hidden')) {
@@ -1591,7 +1639,7 @@ function proceedToEntry() {
 // NAVIGATION
 // ============================================================
 function switchTab(tab) {
-  if (tab === 'entry' || tab === 'preview') {
+  if (tab === 'subjectExam' || tab === 'entry' || tab === 'preview') {
     const missing = validateClassSetup(true);
     if (missing.length > 0) {
       showToast('Complete all mandatory Step 1 fields first: ' + missing.join(', '), true);
@@ -1608,16 +1656,20 @@ function switchTab(tab) {
   }
 
   document.getElementById('tabSetup').classList.toggle('hidden', tab !== 'setup');
+  document.getElementById('tabSubjectExam').classList.toggle('hidden', tab !== 'subjectExam');
   document.getElementById('tabEntry').classList.toggle('hidden', tab !== 'entry');
   document.getElementById('tabPreview').classList.toggle('hidden', tab !== 'preview');
 
   document.getElementById('tabBtnSetup').classList.toggle('active', tab === 'setup');
+  document.getElementById('tabBtnSubjectExam').classList.toggle('active', tab === 'subjectExam');
   document.getElementById('tabBtnEntry').classList.toggle('active', tab === 'entry');
   document.getElementById('tabBtnPreview').classList.toggle('active', tab === 'preview');
 
   if (tab === 'setup') {
     renderClassConfig();
     renderRosterTable();
+  } else if (tab === 'subjectExam') {
+    renderSubjectExamView();
   } else if (tab === 'entry') {
     renderEntryView();
   } else if (tab === 'preview') {
@@ -2108,37 +2160,43 @@ function downloadMasterSheetExcel() {
     showToast('Please select a class first.', true);
     return;
   }
-  const list = getSortedClassStudents(cls);
-  if (list.length === 0) {
+  const baseList = getSortedClassStudents(cls);
+  if (baseList.length === 0) {
     showToast('No students found in ' + cls + ' to export.', true);
     return;
   }
+  // Sort students by Grand Total from highest to lowest (unscored at bottom, alphabetical tie-breaker)
+  const list = baseList.slice().sort((a, b) => {
+    const ga = getStudentGrandTotal(a);
+    const gb = getStudentGrandTotal(b);
+    if (ga === null && gb === null) return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+    if (ga === null) return 1;
+    if (gb === null) return -1;
+    if (gb !== ga) return gb - ga;
+    return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+  });
+
   const cfg = db.classConfigs[cls] || defaultClassConfig();
   const subjects = getSubjectsForClass(cls);
   const { overallMap } = computeClassRankings(cls);
 
-  const fees = Number(cfg.fees || 0);
-  const toil = Number(cfg.toiletries || 0);
-  const books = Number(cfg.books || 0);
-  const pta = Number(cfg.ptaLevy || 0);
-
-  // Sheet 1: Compact Master Broadsheet (Subject Totals + Grand Total + Position)
+  // Sheet 1: Compact Master Broadsheet (Highest to Lowest, no Attendance/Arrears/Total Fees)
   const summaryRows = [
     ['PRINESTHER HAPPY HOME PREPARATORY SCHOOL, ASSIN AMOABIN'],
     [`MASTER RESULTS SHEET (SUMMARY) — ${cls.toUpperCase()} | ${cfg.term || ''} TERM | ACADEMIC YEAR: ${cfg.academicYear || '2026/2027'}`],
-    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`, '', `Attendance Out Of: ${cfg.outOf || '--'}`],
+    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`],
     []
   ];
   const summaryHeader = ['#', "PUPIL'S NAME"];
   subjects.forEach(s => summaryHeader.push(s.name));
-  summaryHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'ATTENDANCE', 'PROMOTED / STATUS', 'ARREARS (GHS)', 'TOTAL FEES (GHS)');
+  summaryHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'PROMOTED / STATUS');
   summaryRows.push(summaryHeader);
 
-  // Sheet 2: Detailed Master Sheet (Class Score, Exam Score, Total, Grade per subject)
+  // Sheet 2: Detailed Master Sheet (Class Score, Exam Score, Total, Grade per subject; no Attendance/Arrears/Total Fees)
   const detailRows = [
     ['PRINESTHER HAPPY HOME PREPARATORY SCHOOL, ASSIN AMOABIN'],
     [`DETAILED MASTER RESULTS SHEET — ${cls.toUpperCase()} | ${cfg.term || ''} TERM | ACADEMIC YEAR: ${cfg.academicYear || '2026/2027'}`],
-    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`, '', `Attendance Out Of: ${cfg.outOf || '--'}`],
+    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`],
     []
   ];
   const detailHeader = ['#', "PUPIL'S NAME"];
@@ -2149,7 +2207,7 @@ function downloadMasterSheetExcel() {
       detailHeader.push(`${s.name} Class`, `${s.name} Exam`, `${s.name} Total`, `${s.name} Grade`);
     }
   });
-  detailHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'ATTENDANCE', 'PROMOTED / STATUS', 'CONDUCT', 'TALENT', 'INTEREST', "TEACHER'S REMARKS", 'ARREARS (GHS)', 'TOTAL FEES (GHS)');
+  detailHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'PROMOTED / STATUS', 'CONDUCT', 'TALENT', 'INTEREST', "TEACHER'S REMARKS");
   detailRows.push(detailHeader);
 
   list.forEach((stu, idx) => {
@@ -2157,9 +2215,6 @@ function downloadMasterSheetExcel() {
     const scoredCount = subjects.filter(s => getStudentSubjectTotal(stu, s) !== null).length;
     const avg = (gt !== null && scoredCount > 0) ? Number((gt / scoredCount).toFixed(1)) : '';
     const pos = overallMap[stu.id] || '--';
-    const attText = (stu.attendance !== '' && stu.attendance !== undefined) ? `${stu.attendance}/${cfg.outOf || ''}` : '';
-    const arr = (stu.arrears !== '' && stu.arrears !== undefined) ? Number(stu.arrears) : 0;
-    const totalFees = Number((fees + toil + books + pta + arr).toFixed(2));
     const promo = (stu.promoted || '').trim();
 
     const sRow = [idx + 1, stu.name];
@@ -2182,8 +2237,8 @@ function downloadMasterSheetExcel() {
       }
     });
 
-    sRow.push(gt !== null ? gt : '', avg, pos, attText, promo, Number(arr.toFixed(2)), totalFees);
-    dRow.push(gt !== null ? gt : '', avg, pos, attText, promo, stu.conduct || '', stu.talent || '', stu.interest || '', stu.teacherRemark || '', Number(arr.toFixed(2)), totalFees);
+    sRow.push(gt !== null ? gt : '', avg, pos, promo);
+    dRow.push(gt !== null ? gt : '', avg, pos, promo, stu.conduct || '', stu.talent || '', stu.interest || '', stu.teacherRemark || '');
 
     summaryRows.push(sRow);
     detailRows.push(dRow);
@@ -2297,6 +2352,160 @@ function handleBulkUpload(event) {
     reader.readAsArrayBuffer(file);
   }
   event.target.value = '';
+}
+
+// ============================================================
+// TAB 2: SUBJECT-BY-SUBJECT EXAM SCORE ENTRY (Exam Score Only)
+// ============================================================
+function onSubjectExamSelectChange(subjId) {
+  selectedSubjectId = subjId;
+  renderSubjectExamTable();
+}
+
+function renderSubjectExamView() {
+  const cls = db.selectedClass;
+  const subjects = getSubjectsForClass(cls);
+  const list = getSortedClassStudents(cls);
+
+  document.getElementById('subjExamClassLabel').textContent = cls || '--';
+  document.getElementById('subjExamRollBadge').textContent = 'No. on Roll: ' + list.length;
+
+  const sel = document.getElementById('subjectExamSelect');
+  if (!selectedSubjectId || !subjects.some(s => s.id === selectedSubjectId)) {
+    selectedSubjectId = subjects.length ? subjects[0].id : '';
+  }
+
+  sel.innerHTML = subjects.map(s => {
+    const tag = s.isProject ? ' (Project 0–100)' : ' (Exam 0–50)';
+    return `<option value="${s.id}" ${s.id === selectedSubjectId ? 'selected' : ''}>${s.num} ${s.name}${tag}</option>`;
+  }).join('');
+
+  renderSubjectExamTable();
+}
+
+function renderSubjectExamTable() {
+  const cls = db.selectedClass;
+  const subjects = getSubjectsForClass(cls);
+  const subj = subjects.find(s => s.id === selectedSubjectId) || subjects[0];
+  const tbody = document.getElementById('subjectExamTableBody');
+  if (!subj) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px; color:var(--muted);">No subjects available.</td></tr>';
+    return;
+  }
+
+  const colHdr = document.getElementById('subjExamColHeader');
+  const hint = document.getElementById('subjExamHint');
+  if (subj.isProject) {
+    colHdr.innerHTML = 'PROJECT SCORE<br>(0–100)';
+    hint.textContent = 'Enter Project Work score (0–100) • Press Enter to move to next student • Auto-saves & syncs';
+  } else {
+    colHdr.innerHTML = 'EXAM SCORE<br>(0–50)';
+    hint.textContent = 'Enter Exam Scores only (0–50) • Class scores are unchanged • Press Enter for next student • Auto-saves & syncs';
+  }
+
+  const list = getSortedClassStudents(cls);
+  const { subjectMap } = computeClassRankings(cls);
+
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:22px; color:var(--muted);">No students in <strong>${cls}</strong> yet.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list.map((stu, idx) => {
+    const sc = (stu.scores && stu.scores[subj.id]) || {};
+    const val = subj.isProject
+      ? (sc.total !== undefined && sc.total !== '' ? sc.total : '')
+      : (sc.exam !== undefined && sc.exam !== '' ? sc.exam : '');
+    const total = getStudentSubjectTotal(stu, subj);
+    const gr = getGradeAndRemark(total);
+    const pos = (subjectMap[subj.id] && subjectMap[subj.id][stu.id]) || '--';
+    const maxVal = subj.isProject ? 100 : 50;
+    const ph = subj.isProject ? '0-100' : '0-50';
+
+    return `
+      <tr>
+        <td><strong>${idx + 1}</strong></td>
+        <td><strong>${escapeHtml(stu.name)}</strong></td>
+        <td style="text-align:center;">
+          <input type="number" class="score-input subj-exam-input" min="0" max="${maxVal}"
+            data-idx="${idx}"
+            value="${val}"
+            placeholder="${ph}"
+            oninput="onBulkSubjectExamInput('${stu.id}', '${subj.id}', ${subj.isProject ? 'true' : 'false'}, this)"
+            onkeydown="onBulkSubjectExamKeydown(event, ${idx})">
+        </td>
+        <td style="text-align:center; font-weight:900; font-size:15px;" id="se_tot_${stu.id}">${total !== null ? total : ''}</td>
+        <td style="text-align:center; font-weight:800;" id="se_gr_${stu.id}">${gr.grade}</td>
+        <td style="text-align:center; color:#c00000; font-weight:900; font-style:italic;" id="se_pos_${stu.id}">${pos}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function onBulkSubjectExamKeydown(event, idx) {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const next = document.querySelector(`.subj-exam-input[data-idx="${idx + 1}"]`);
+    if (next) {
+      next.focus();
+      next.select();
+    }
+  }
+}
+
+function onBulkSubjectExamInput(studentId, subjId, isProject, el) {
+  const stu = db.students.find(s => s.id === studentId);
+  if (!stu) return;
+  if (!stu.scores) stu.scores = {};
+  if (!stu.scores[subjId]) stu.scores[subjId] = {};
+
+  const rawVal = el.value;
+  const maxAllowed = isProject ? 100 : 50;
+  const fieldKey = isProject ? 'total' : 'exam';
+  const label = isProject ? 'Project Work Score' : 'Exam Score';
+
+  if (rawVal !== '') {
+    const n = Number(rawVal);
+    if (isNaN(n) || n > maxAllowed || n < 0) {
+      const prev = (stu.scores[subjId][fieldKey] !== undefined && stu.scores[subjId][fieldKey] !== '') ? stu.scores[subjId][fieldKey] : '';
+      el.value = prev;
+      el.classList.add('field-error');
+      setTimeout(() => el.classList.remove('field-error'), 1800);
+      alert(`Invalid ${label}! Marks cannot exceed ${maxAllowed} (or be below 0). Please enter a correct mark between 0 and ${maxAllowed}.`);
+      showToast(`${label} rejected: enter a valid mark from 0 to ${maxAllowed}.`, true);
+      el.focus();
+      return;
+    }
+    el.classList.remove('field-error');
+    stu.scores[subjId][fieldKey] = n;
+  } else {
+    stu.scores[subjId][fieldKey] = '';
+  }
+
+  stu.updatedAt = Date.now();
+  saveDB(true, true, false);
+  refreshSubjectExamCalculations(subjId);
+}
+
+function refreshSubjectExamCalculations(subjId) {
+  const cls = db.selectedClass;
+  const subjects = getSubjectsForClass(cls);
+  const subj = subjects.find(s => s.id === subjId);
+  if (!subj) return;
+  const list = getSortedClassStudents(cls);
+  const { subjectMap } = computeClassRankings(cls);
+
+  list.forEach(stu => {
+    const total = getStudentSubjectTotal(stu, subj);
+    const gr = getGradeAndRemark(total);
+    const pos = (subjectMap[subj.id] && subjectMap[subj.id][stu.id]) || '--';
+    const totEl = document.getElementById('se_tot_' + stu.id);
+    if (totEl) totEl.textContent = total !== null ? total : '';
+    const grEl = document.getElementById('se_gr_' + stu.id);
+    if (grEl) grEl.textContent = gr.grade;
+    const posEl = document.getElementById('se_pos_' + stu.id);
+    if (posEl) posEl.textContent = pos;
+  });
 }
 
 // ============================================================
