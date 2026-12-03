@@ -429,16 +429,16 @@
     text-align: center;
   }
   .rc-student-photo-slot {
-    width: 138px;
-    height: 148px;
+    width: 98px;
+    height: 108px;
     flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: center;
   }
   .rc-student-photo {
-    width: 136px;
-    height: 146px;
+    width: 96px;
+    height: 106px;
     object-fit: cover;
     border: 2px solid #001f6b;
     border-radius: 4px;
@@ -780,6 +780,7 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" onclick="downloadExcelTemplate()">⬇ Download Excel Template</button>
           <button class="btn btn-success btn-sm" onclick="document.getElementById('excelUploadInput').click()">📤 Bulk Upload Excel / CSV</button>
+          <button class="btn btn-gold btn-sm" onclick="downloadMasterSheetExcel()">📊 Download Master Sheet (Excel)</button>
           <input type="file" id="excelUploadInput" accept=".xlsx,.xls,.csv" class="hidden" onchange="handleBulkUpload(event)">
         </div>
       </div>
@@ -966,6 +967,7 @@
         <button class="btn btn-outline" onclick="switchTab('entry')">← Back to Edit</button>
         <button class="btn btn-primary" onclick="printSingleReport()">🖨 Print / Save PDF (This Student)</button>
         <button class="btn btn-success" onclick="printAllClassReports()">📚 Print / Save PDF (Entire Class)</button>
+        <button class="btn btn-gold" onclick="downloadMasterSheetExcel()">📊 Download Master Sheet (Excel)</button>
       </div>
     </div>
 
@@ -1459,6 +1461,12 @@ function getNextClassOption(className) {
   return 'Graduated / Completed JHS 3';
 }
 
+function getSortedClassStudents(className) {
+  return db.students
+    .filter(s => s.className === className)
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
+}
+
 function getStudentSubjectTotal(student, subj) {
   const sc = (student.scores && student.scores[subj.id]) || {};
   if (subj.isProject) {
@@ -1567,7 +1575,7 @@ function proceedToEntry() {
     showToast('All Step 1 fields are mandatory! Missing: ' + missing.join(', '), true);
     return;
   }
-  const classStudents = db.students.filter(s => s.className === db.selectedClass);
+  const classStudents = getSortedClassStudents(db.selectedClass);
   if (classStudents.length === 0) {
     showToast('Please add or upload at least one student for ' + db.selectedClass + ' first.', true);
     return;
@@ -1589,7 +1597,7 @@ function switchTab(tab) {
       showToast('Complete all mandatory Step 1 fields first: ' + missing.join(', '), true);
       tab = 'setup';
     } else {
-      const classStudents = db.students.filter(s => s.className === db.selectedClass);
+      const classStudents = getSortedClassStudents(db.selectedClass);
       if (classStudents.length === 0) {
         showToast('No students found in ' + db.selectedClass + '. Add or upload students first.', true);
         tab = 'setup';
@@ -1652,7 +1660,7 @@ function onClassChanged() {
   db.selectedClass = document.getElementById('cfgClass').value;
   document.getElementById('newStudentClass').value = db.selectedClass;
   selectedRosterIds.clear();
-  const classStudents = db.students.filter(s => s.className === db.selectedClass);
+  const classStudents = getSortedClassStudents(db.selectedClass);
   db.selectedStudentId = classStudents.length ? classStudents[0].id : null;
   saveDB(true, false);
   renderClassConfig();
@@ -1943,7 +1951,7 @@ function deleteStudent(id) {
   db.deletedStudentIds[id] = Date.now();
   selectedRosterIds.delete(id);
   if (db.selectedStudentId === id) {
-    const remaining = db.students.filter(s => s.className === db.selectedClass);
+    const remaining = getSortedClassStudents(db.selectedClass);
     db.selectedStudentId = remaining.length ? remaining[0].id : null;
   }
   saveDB(true, true, true);
@@ -1959,7 +1967,7 @@ function toggleSelectRosterRow(id, checked) {
 }
 
 function toggleSelectAllRoster(checked) {
-  const list = db.students.filter(s => s.className === db.selectedClass);
+  const list = getSortedClassStudents(db.selectedClass);
   selectedRosterIds.clear();
   if (checked) list.forEach(s => selectedRosterIds.add(s.id));
   renderRosterTable();
@@ -1981,7 +1989,7 @@ function bulkDeleteSelected() {
   selectedRosterIds.forEach(id => { db.deletedStudentIds[id] = now; });
   db.students = db.students.filter(s => !selectedRosterIds.has(s.id));
   selectedRosterIds.clear();
-  const remaining = db.students.filter(s => s.className === db.selectedClass);
+  const remaining = getSortedClassStudents(db.selectedClass);
   if (!remaining.some(s => s.id === db.selectedStudentId)) {
     db.selectedStudentId = remaining.length ? remaining[0].id : null;
   }
@@ -2002,7 +2010,7 @@ function openStudentReport(id) {
 function renderRosterTable() {
   const tbody = document.getElementById('rosterTableBody');
   const cls = db.selectedClass;
-  const list = db.students.filter(s => s.className === cls);
+  const list = getSortedClassStudents(cls);
   const { overallMap } = computeClassRankings(cls);
 
   const selAll = document.getElementById('selectAllRoster');
@@ -2090,6 +2098,123 @@ function downloadExcelTemplate() {
     a.download = 'Prinesther_Students_Template.csv';
     a.click();
     showToast('Downloaded CSV template.');
+  }
+}
+
+
+function downloadMasterSheetExcel() {
+  const cls = db.selectedClass;
+  if (!cls) {
+    showToast('Please select a class first.', true);
+    return;
+  }
+  const list = getSortedClassStudents(cls);
+  if (list.length === 0) {
+    showToast('No students found in ' + cls + ' to export.', true);
+    return;
+  }
+  const cfg = db.classConfigs[cls] || defaultClassConfig();
+  const subjects = getSubjectsForClass(cls);
+  const { overallMap } = computeClassRankings(cls);
+
+  const fees = Number(cfg.fees || 0);
+  const toil = Number(cfg.toiletries || 0);
+  const books = Number(cfg.books || 0);
+  const pta = Number(cfg.ptaLevy || 0);
+
+  // Sheet 1: Compact Master Broadsheet (Subject Totals + Grand Total + Position)
+  const summaryRows = [
+    ['PRINESTHER HAPPY HOME PREPARATORY SCHOOL, ASSIN AMOABIN'],
+    [`MASTER RESULTS SHEET (SUMMARY) — ${cls.toUpperCase()} | ${cfg.term || ''} TERM | ACADEMIC YEAR: ${cfg.academicYear || '2026/2027'}`],
+    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`, '', `Attendance Out Of: ${cfg.outOf || '--'}`],
+    []
+  ];
+  const summaryHeader = ['#', "PUPIL'S NAME"];
+  subjects.forEach(s => summaryHeader.push(s.name));
+  summaryHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'ATTENDANCE', 'PROMOTED / STATUS', 'ARREARS (GHS)', 'TOTAL FEES (GHS)');
+  summaryRows.push(summaryHeader);
+
+  // Sheet 2: Detailed Master Sheet (Class Score, Exam Score, Total, Grade per subject)
+  const detailRows = [
+    ['PRINESTHER HAPPY HOME PREPARATORY SCHOOL, ASSIN AMOABIN'],
+    [`DETAILED MASTER RESULTS SHEET — ${cls.toUpperCase()} | ${cfg.term || ''} TERM | ACADEMIC YEAR: ${cfg.academicYear || '2026/2027'}`],
+    [`Teacher: ${cfg.teacherName || '--'}`, '', `No. on Roll: ${list.length}`, '', `Attendance Out Of: ${cfg.outOf || '--'}`],
+    []
+  ];
+  const detailHeader = ['#', "PUPIL'S NAME"];
+  subjects.forEach(s => {
+    if (s.isProject) {
+      detailHeader.push(`${s.name} (100%)`, `${s.name} Grade`);
+    } else {
+      detailHeader.push(`${s.name} Class`, `${s.name} Exam`, `${s.name} Total`, `${s.name} Grade`);
+    }
+  });
+  detailHeader.push('GRAND TOTAL', 'AVERAGE (%)', 'POSITION', 'ATTENDANCE', 'PROMOTED / STATUS', 'CONDUCT', 'TALENT', 'INTEREST', "TEACHER'S REMARKS", 'ARREARS (GHS)', 'TOTAL FEES (GHS)');
+  detailRows.push(detailHeader);
+
+  list.forEach((stu, idx) => {
+    const gt = getStudentGrandTotal(stu);
+    const scoredCount = subjects.filter(s => getStudentSubjectTotal(stu, s) !== null).length;
+    const avg = (gt !== null && scoredCount > 0) ? Number((gt / scoredCount).toFixed(1)) : '';
+    const pos = overallMap[stu.id] || '--';
+    const attText = (stu.attendance !== '' && stu.attendance !== undefined) ? `${stu.attendance}/${cfg.outOf || ''}` : '';
+    const arr = (stu.arrears !== '' && stu.arrears !== undefined) ? Number(stu.arrears) : 0;
+    const totalFees = Number((fees + toil + books + pta + arr).toFixed(2));
+    const promo = (stu.promoted || '').trim();
+
+    const sRow = [idx + 1, stu.name];
+    const dRow = [idx + 1, stu.name];
+
+    subjects.forEach(subj => {
+      const sc = (stu.scores && stu.scores[subj.id]) || {};
+      const tot = getStudentSubjectTotal(stu, subj);
+      const gr = getGradeAndRemark(tot).grade;
+      sRow.push(tot !== null ? tot : '');
+      if (subj.isProject) {
+        dRow.push(tot !== null ? tot : '', gr);
+      } else {
+        dRow.push(
+          sc.cls !== undefined && sc.cls !== '' ? Number(sc.cls) : '',
+          sc.exam !== undefined && sc.exam !== '' ? Number(sc.exam) : '',
+          tot !== null ? tot : '',
+          gr
+        );
+      }
+    });
+
+    sRow.push(gt !== null ? gt : '', avg, pos, attText, promo, Number(arr.toFixed(2)), totalFees);
+    dRow.push(gt !== null ? gt : '', avg, pos, attText, promo, stu.conduct || '', stu.talent || '', stu.interest || '', stu.teacherRemark || '', Number(arr.toFixed(2)), totalFees);
+
+    summaryRows.push(sRow);
+    detailRows.push(dRow);
+  });
+
+  const safeCls = cls.replace(/\s+/g, '_');
+  const safeTerm = (cfg.term || 'Term').replace(/\s+/g, '_');
+  const safeYear = (cfg.academicYear || '2026_2027').replace(/\//g, '-');
+  const filename = `Prinesther_MasterSheet_${safeCls}_${safeTerm}Term_${safeYear}`;
+
+  if (typeof XLSX !== 'undefined') {
+    const wb = XLSX.utils.book_new();
+
+    const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+    wsSummary['!cols'] = summaryHeader.map((h, i) => ({ wch: i === 0 ? 5 : i === 1 ? 28 : Math.max(12, String(h).length + 2) }));
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Master Broadsheet');
+
+    const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+    wsDetail['!cols'] = detailHeader.map((h, i) => ({ wch: i === 0 ? 5 : i === 1 ? 28 : Math.max(11, String(h).length + 2) }));
+    XLSX.utils.book_append_sheet(wb, wsDetail, 'Detailed Scores');
+
+    XLSX.writeFile(wb, filename + '.xlsx');
+    showToast(`Downloaded Excel Master Sheet for ${cls}!`);
+  } else {
+    const csv = summaryRows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename + '.csv';
+    a.click();
+    showToast(`Downloaded CSV Master Sheet for ${cls}.`);
   }
 }
 
@@ -2188,7 +2313,7 @@ function selectStudentById(id) {
 }
 
 function navigateStudent(delta) {
-  const list = db.students.filter(s => s.className === db.selectedClass);
+  const list = getSortedClassStudents(db.selectedClass);
   if (list.length === 0) return;
   let idx = list.findIndex(s => s.id === db.selectedStudentId);
   if (idx === -1) idx = 0;
@@ -2204,7 +2329,7 @@ function navigateStudent(delta) {
 function renderEntryView() {
   const cls = db.selectedClass;
   const cfg = db.classConfigs[cls] || defaultClassConfig();
-  const list = db.students.filter(s => s.className === cls);
+  const list = getSortedClassStudents(cls);
   const stu = getCurrentStudent();
   if (!stu) return;
 
@@ -2634,7 +2759,7 @@ function buildReportCardHTML(stu, cfg, rankings) {
 function renderPreviewView() {
   const cls = db.selectedClass;
   const cfg = db.classConfigs[cls] || defaultClassConfig();
-  const list = db.students.filter(s => s.className === cls);
+  const list = getSortedClassStudents(cls);
   const rankings = computeClassRankings(cls);
 
   const sel = document.getElementById('previewStudentSelect');
@@ -2690,7 +2815,7 @@ function printSingleReport() {
 }
 
 function printAllClassReports() {
-  const list = db.students.filter(s => s.className === db.selectedClass);
+  const list = getSortedClassStudents(db.selectedClass);
   const incomplete = list.filter(s => getStudentMissingFields(s).length > 0);
   if (incomplete.length > 0) {
     if (!confirm(`${incomplete.length} student(s) are missing compulsory Attendance or Arrears (${incomplete.map(s => s.name).join(', ')}). Print all anyway?`)) {
